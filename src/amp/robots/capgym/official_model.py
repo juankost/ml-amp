@@ -17,6 +17,7 @@ ROOT = "robot0_base"
 
 MOUNT_PREFIX = "mount0_"
 VISUAL_GROUP = 1
+CYLINDER_SIDES = 16
 _TYPES = {mujoco.mjtJoint.mjJNT_HINGE: "revolute", mujoco.mjtJoint.mjJNT_SLIDE: "prismatic"}
 _BOX_FACES = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
                        [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]],
@@ -32,11 +33,12 @@ def pose(pos, quat) -> np.ndarray:
     return T
 
 
-def robot_bodies(m, mount: bool = True, mount_prefix: str = MOUNT_PREFIX) -> list[int]:
+def robot_bodies(m, mount: bool = True, mount_prefix: str = MOUNT_PREFIX,
+                 root_name: str = ROOT) -> list[int]:
     """The root and its subtree in body order; mount=False leaves the mount's bodies out."""
-    root = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, ROOT)
+    root = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, root_name)
     if root < 0:
-        raise ValueError(f"the model has no {ROOT} body")
+        raise ValueError(f"the model has no {root_name} body")
     out = [root]
     for b in range(root + 1, m.nbody):
         p = b
@@ -45,6 +47,19 @@ def robot_bodies(m, mount: bool = True, mount_prefix: str = MOUNT_PREFIX) -> lis
         if p == root and (mount or not m.body(b).name.startswith(mount_prefix)):
             out.append(b)
     return out
+
+
+def _cylinder(radius: float, half: float, n: int = CYLINDER_SIDES) -> tuple[np.ndarray, np.ndarray]:
+    """A closed n-gon prism about z: MuJoCo's cylinder (radius, half-height) as a mesh."""
+    a = np.linspace(0.0, 2.0 * np.pi, n, endpoint=False)
+    ring = np.c_[radius * np.cos(a), radius * np.sin(a)]
+    v = np.r_[np.c_[ring, np.full(n, -half)], np.c_[ring, np.full(n, half)],
+              [[0.0, 0.0, -half], [0.0, 0.0, half]]]
+    k = np.arange(n)
+    j = (k + 1) % n
+    f = np.r_[np.c_[k, j, n + j], np.c_[k, n + j, n + k],
+              np.c_[np.full(n, 2 * n), j, k], np.c_[np.full(n, 2 * n + 1), n + k, n + j]]
+    return v, f.astype(np.uint32)
 
 
 def _visual_mesh(m, g) -> tuple[np.ndarray, np.ndarray]:
@@ -57,17 +72,20 @@ def _visual_mesh(m, g) -> tuple[np.ndarray, np.ndarray]:
     elif m.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX:
         corners = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
         v, f = np.array(corners, dtype=np.float64) * m.geom_size[g], _BOX_FACES
+    elif m.geom_type[g] == mujoco.mjtGeom.mjGEOM_CYLINDER:
+        v, f = _cylinder(float(m.geom_size[g][0]), float(m.geom_size[g][1]))
     else:
         raise ValueError(f"visual geom {m.geom(g).name or g} is type {int(m.geom_type[g])}, "
-                         "neither a mesh nor a box")
+                         "neither a mesh, a box nor a cylinder")
     T = pose(m.geom_pos[g], m.geom_quat[g])
     return (v @ T[:3, :3].T + T[:3, 3]).astype(np.float32), f
 
 
-def export(m, mount: bool = True, mount_prefix: str = MOUNT_PREFIX
+def export(m, mount: bool = True, mount_prefix: str = MOUNT_PREFIX, root: str = ROOT
            ) -> tuple[RobotDescription, dict[str, tuple[np.ndarray, np.ndarray]]]:
-    """(description, {mesh: (verts float32 in the link frame, faces uint32)}), read only."""
-    bodies = robot_bodies(m, mount, mount_prefix)
+    """(description, {mesh: (verts float32 in the link frame, faces uint32)}) of the subtree
+    below `root`, read only."""
+    bodies = robot_bodies(m, mount, mount_prefix, root)
     keep = set(bodies)
     links, joints, meshes = [], [], {}
     for b in bodies:
@@ -98,4 +116,4 @@ def export(m, mount: bool = True, mount_prefix: str = MOUNT_PREFIX
         joints.append(JointSpec(name=m.joint(j).name, type=_TYPES[m.jnt_type[j]],
                                 parent=m.body(parent).name, child=name, origin=origin,
                                 axis=tuple(map(float, m.jnt_axis[j])), limits=limits))
-    return RobotDescription(root=ROOT, links=tuple(links), joints=tuple(joints)), meshes
+    return RobotDescription(root=root, links=tuple(links), joints=tuple(joints)), meshes
