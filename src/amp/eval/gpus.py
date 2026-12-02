@@ -16,6 +16,7 @@ from dataclasses import dataclass
 GIB = 1024**3
 MIB = 1024**2
 MAX_USED_GIB = 4.0
+MAX_USED_ENV = "AMP_GPU_MAX_USED_GIB"
 KIT_VRAM_GIB = 12.0
 KIT_RSS_GIB = 18.0
 HOST_RESERVE_GIB = 16.0
@@ -54,17 +55,32 @@ class Gpu:
 
     @property
     def busy(self) -> bool:
-        return self.used_gib >= MAX_USED_GIB
+        return self.used_gib >= max_used_gib()
 
     def refusal(self) -> str | None:
         """Why this GPU may not host a Kit, or None: only a busy GPU is refused."""
         if self.busy:
-            return f"{self.used_gib:.1f} GiB already in use (>= {MAX_USED_GIB:g} GiB)"
+            return f"{self.used_gib:.1f} GiB already in use (>= {max_used_gib():g} GiB)"
         return None
 
     def describe(self) -> str:
         return (f"GPU {self.index} {self.name} {self.uuid}: {self.total_gib:.1f} GiB, "
                 f"{self.used_gib:.1f} GiB used")
+
+
+def max_used_gib() -> float:
+    """The busy threshold: MAX_USED_GIB, or $AMP_GPU_MAX_USED_GIB on a shared host whose GPUs other
+    users already hold (a MuJoCo EGL slot needs little VRAM)."""
+    raw = os.environ.get(MAX_USED_ENV, "").strip()
+    if not raw:
+        return MAX_USED_GIB
+    try:
+        v = float(raw)
+    except ValueError:
+        raise GpuError(f"{MAX_USED_ENV}={raw!r} is not a number of GiB") from None
+    if not v > 0:
+        raise GpuError(f"{MAX_USED_ENV} must be positive, got {raw!r}")
+    return v
 
 
 def parse_smi(text: str) -> list[Gpu]:
@@ -107,7 +123,7 @@ def select(spec: str, gpus: Sequence[Gpu], *,
         if not chosen:
             if not gpus:
                 raise GpuError("no NVIDIA GPU found (nvidia-smi lists none)")
-            raise GpuError(f"every GPU is busy (>= {MAX_USED_GIB:g} GiB in use): "
+            raise GpuError(f"every GPU is busy (>= {max_used_gib():g} GiB in use): "
                            + "; ".join(f"{g.describe()} ({why})" for g, why in refused))
         _warn_chosen(chosen, warn)
         return chosen, refused
