@@ -64,4 +64,5 @@ uv run --frozen amp eval capgym --corpus "${corpus}" --task "${task}" --episodes
 rc=${PIPESTATUS[0]}
 set -e
 uv run --frozen python "${HERE}/episode_view.py" "${out}" || echo "episode_view failed" >&2
+"${AMP_CAPX_ROBOCASA_PYTHON}" -I "${HERE}/story_video.py" "${out}" || echo "story_video failed" >&2
 exit "${rc}"
