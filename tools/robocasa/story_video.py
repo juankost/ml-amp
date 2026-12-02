@@ -11,7 +11,7 @@ moves); right, the turn number, wall-clock time, model latency, env step, the en
 thinking, the code it ran, and thumbnails of the images it chose to look at.
 
   <robocasa365 venv python> tools/robocasa/story_video.py <run folder> [--card-s 2.0]
-writes <run folder>/story_<Task>.mp4 (H.264, plays in browsers and VS Code)."""
+writes <run folder>/story_<Task>_<k>.mp4 for every episode (H.264, plays in browsers and VS Code)."""
 
 from __future__ import annotations
 
@@ -162,28 +162,61 @@ def label(frame: np.ndarray, text: str) -> np.ndarray:
     return np.asarray(img)
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("run", type=Path)
-    ap.add_argument(
-        "--card-s", type=float, default=2.0, help="seconds each turn card is shown"
-    )
-    a = ap.parse_args()
-    agent = next(a.run.rglob("trace/agent.jsonl"))
-    ep_dir = agent.parent.parent
-    video = next(p for p in a.run.rglob("video_0.mp4") if "_node" not in p.parts)
-    unit = json.loads(next(a.run.rglob("agentic/units/*.json")).read_text())
-    task = unit["task"].removeprefix("robocasa365_")
+class Frames:
+    """Sequential access to the motion video without holding it in memory (composite tasks run
+    thousands of steps): get(k) advances the reader to frame k; k never decreases."""
+
+    def __init__(self, path: Path):
+        self.r = imageio.get_reader(str(path))
+        self.it = iter(self.r)
+        self.k, self.cur = 0, next(self.it)
+        self.n = self.r.count_frames()
+
+    def get(self, k: int) -> np.ndarray:
+        k = min(k, self.n - 1)
+        while self.k < k:
+            try:
+                self.cur = next(self.it)
+            except StopIteration:
+                break
+            self.k += 1
+        return self.cur
+
+
+def episodes(run: Path) -> list[Path]:
+    return sorted(p for p in run.glob("*/agentic/episodes/*") if p.is_dir()
+                  and not p.name.startswith("_") and (p / "trace" / "agent.jsonl").is_file())
+
+
+def unit_of(ep: Path) -> dict:
+    """The episode's unit record (agentic/units/<Task>__<k>.json with the episode's id)."""
+    for u in (ep.parents[1] / "units").glob("*.json"):
+        d = json.loads(u.read_text())
+        if d.get("episode_id") and ep.name.endswith(d["episode_id"]):
+            return d
+    return {}
+
+
+def make(ep_dir: Path, run: Path, card_s: float, skip_existing: bool = False) -> Path | None:
+    unit = unit_of(ep_dir)
     rr = json.loads((ep_dir / "robot_result.json").read_text())
-    instruction, horizon = rr.get("instruction") or "", (rr.get("horizon") or {}).get("steps_allowed", "?")
-    frames = [f for f in imageio.get_reader(str(video))]
-    h = frames[0].shape[0]
-    turns, report, end_t = load_turns(agent)
-    out = a.run / f"story_{task}.mp4"
-    w = imageio.get_writer(
-        str(out), fps=FPS, codec="libx264", quality=7, macro_block_size=8
-    )
-    card_n = max(1, int(round(a.card_s * FPS)))
+    task_full = unit.get("task") or rr.get("task_name") or ep_dir.name.split("__")[0]
+    task = task_full.removeprefix("robocasa365_")
+    k = int(unit.get("episode", 0))
+    vids = sorted(ep_dir.parents[2].glob(f"robolab_*/{task_full}/video_{k}.mp4"))
+    if not vids:
+        print(f"{task}: no video, skipped")
+        return None
+    instruction = rr.get("instruction") or ""
+    horizon = (rr.get("horizon") or {}).get("steps_allowed", "?")
+    fr = Frames(vids[-1])
+    h = fr.cur.shape[0]
+    turns, report, end_t = load_turns(ep_dir / "trace" / "agent.jsonl")
+    out = run / f"story_{task}_{k}.mp4"
+    if skip_existing and out.exists():
+        return out
+    w = imageio.get_writer(str(out), fps=FPS, codec="libx264", quality=7, macro_block_size=8)
+    card_n = max(1, int(round(card_s * FPS)))
     shown_cache: dict[str, np.ndarray] = {}
 
     def thumbs(paths):
@@ -202,79 +235,53 @@ def main() -> None:
         for _ in range(n):
             w.append_data(both)
 
-    emit(
-        frames[0],
-        panel(
-            h,
-            task,
-            "episode start",
-            [
-                (
-                    "instruction",
-                    wrap(
-                        instruction, 70, 6
-                    ),
-                    F_BODY,
-                )
-            ],
-            [],
-        ),
-        card_n,
-    )
+    emit(fr.get(0), panel(h, task, "episode start",
+                         [("instruction", wrap(instruction, 70, 14), F_BODY)], []), card_n * 2)
     step = 0
     for tr in turns:
         mm, ss = divmod(int(tr["t"]), 60)
-        sub = (
-            f"wall +{mm:02d}:{ss:02d}   model {tr['latency']:.1f} s   env step {step}/"
-            f"{horizon}" + ("   [error]" if tr["error"] else "")
-        )
-        think = wrap(tr["thinking"], 78, 9, tail=True)
-        sections = [
-            ("model text", wrap(tr["text"], 78, 3), F_BODY),
-            ("thinking (end)", think, F_BODY),
-            (f"{tr['tool'] or 'tool'} call", wrap(tr["code"], 86, 16), F_CODE),
-        ]
-        left = label(frames[min(step, len(frames) - 1)], "paused: model thinking")
-        emit(
-            left,
-            panel(h, f"Turn {tr['turn']}", sub, sections, thumbs(tr["shown"])),
-            card_n,
-        )
+        sub = (f"wall +{mm:02d}:{ss:02d}   model {tr['latency']:.1f} s   env step {step}/{horizon}"
+               + ("   [error]" if tr["error"] else ""))
+        sections = [("model text", wrap(tr["text"], 78, 3), F_BODY),
+                    ("thinking (end)", wrap(tr["thinking"], 78, 9, tail=True), F_BODY),
+                    (f"{tr['tool'] or 'tool'} call", wrap(tr["code"], 86, 16), F_CODE)]
+        emit(label(fr.get(step), "paused: model thinking"),
+             panel(h, f"Turn {tr['turn']}", sub, sections, thumbs(tr["shown"])), card_n)
         new = tr["step"] if tr["step"] is not None else step
         if new > step:
-            right = panel(
-                h,
-                f"Turn {tr['turn']}: robot moving",
-                sub,
-                [(f"{tr['tool'] or 'tool'} call", wrap(tr["code"], 86, 30), F_CODE)],
-                [],
-                colour=(20, 45, 30),
-            )
-            for k in range(step + 1, min(new, len(frames) - 1) + 1):
-                emit(frames[k], right, 1)
+            right = panel(h, f"Turn {tr['turn']}: robot moving", sub,
+                          [(f"{tr['tool'] or 'tool'} call", wrap(tr["code"], 86, 30), F_CODE)], [],
+                          colour=(20, 45, 30))
+            for kk in range(step + 1, min(new, fr.n - 1) + 1):
+                emit(fr.get(kk), right, 1)
             step = new
-    if (
-        step < len(frames) - 1
-    ):  # motion after the agent's last observation (e.g. success fired)
+    if step < fr.n - 1:  # motion after the agent's last observation (e.g. success fired)
         right = panel(h, "final motion", "", [], [], colour=(20, 45, 30))
-        for k in range(step + 1, len(frames)):
-            emit(frames[k], right, 1)
+        for kk in range(step + 1, fr.n):
+            emit(fr.get(kk), right, 1)
     mm, ss = divmod(int(end_t), 60)
-    final = [
-        (
-            "outcome",
-            [
-                f"benchmark success: {unit.get('success')}",
-                f"agent believed: {report.get('outcome_belief', '?')}",
-                f"turns {len(turns)}   wall {mm:02d}:{ss:02d}   cost ${unit.get('cost_usd', 0):.3f}",
-                f"env steps {len(frames) - 1}",
-            ],
-            F_BODY,
-        )
-    ]
-    emit(frames[-1], panel(h, "Episode over", "", final, []), card_n * 2)
+    final = [("outcome", [f"benchmark success: {unit.get('success')}",
+                          f"agent believed: {report.get('outcome_belief', '?')}",
+                          f"turns {len(turns)}   wall {mm:02d}:{ss:02d}   "
+                          f"cost ${unit.get('cost_usd') or 0:.3f}",
+                          f"env steps {fr.n - 1} of {horizon}"], F_BODY)]
+    emit(fr.get(fr.n - 1), panel(h, "Episode over", "", final, []), card_n * 2)
     w.close()
     print(f"wrote {out} ({len(turns)} turns)")
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run", type=Path)
+    ap.add_argument("--card-s", type=float, default=2.0, help="seconds each turn card is shown")
+    ap.add_argument("--skip-existing", action="store_true")
+    a = ap.parse_args()
+    for ep in episodes(a.run):
+        try:
+            make(ep, a.run, a.card_s, a.skip_existing)
+        except Exception as exc:  # noqa: BLE001  one bad episode must not stop the rest
+            print(f"{ep.name}: story video failed: {exc!r}")
 
 
 if __name__ == "__main__":
