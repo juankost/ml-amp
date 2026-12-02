@@ -59,7 +59,11 @@ class OccupancyGrid:
 
     def swept_free(self, footprint_xy, T_world_base, delta,
                    step_m=0.02) -> tuple[bool, str | None]:
-        """(True, None) if the footprint, swept by delta from T_world_base, stays on free cells."""
+        """(True, None) if the footprint, swept by delta from T_world_base, stays on free cells.
+
+        Cells the footprint already covers at the start pose never block: the base stands there,
+        so what they hold is above it (a counter's overhang) or the grid's quantization of
+        something just beside it."""
         hull = convex_hull(np.asarray(footprint_xy, np.float64).reshape(-1, 2))
         if len(hull) < 3:
             raise ValueError("footprint_xy is a polygon of at least 3 non-collinear vertices")
@@ -82,7 +86,7 @@ class OccupancyGrid:
         ic, jc = np.clip(i, 0, H - 1), np.clip(j, 0, W - 1)
         ids = (i - i.min()) * (int(j.max() - j.min()) + 1) + (j - j.min())
         under = np.isin(ids, ids[0][hit[0]])
-        occ = hit & inside & self.occupied[ic, jc]
+        occ = hit & inside & self.occupied[ic, jc] & ~under
         unknown = hit & ~(inside & self.known[ic, jc]) & ~under
         bad = (occ | unknown).reshape(len(t), -1).any(axis=1)
         if not bad.any():
