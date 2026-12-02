@@ -80,6 +80,9 @@ T_EE_TCP = (1.0, 0.0, 0.0, 0.0,
             0.0, 0.0, 0.0, 1.0)
 FINGER_JOINTS = ("gripper0_right_finger_joint1", "gripper0_right_finger_joint2")
 FINGER_OPEN, FINGER_CLOSED = (0.04, -0.04), (0.0, 0.0)
+# Finger collision geometry past the TCP along +z, open and closed: 12.8 mm both
+# (tools/robocasa/measure_tip_reach.py, measured 2026-12-02).
+TIP_REACH_M = (0.0128, 0.0128)
 CLOSED_EMPTY, HELD_BELOW, MAX_WIDTH_M = 0.985, 0.95, 0.079
 
 
@@ -121,7 +124,8 @@ def robocasa365_panda_omron(px: int | None = None) -> EmbodimentSpec:
     gripper = GripperSpec(kind="parallel_jaw", model="linear", stroke_m=0.08,
                           max_width_m=MAX_WIDTH_M, closed_empty=CLOSED_EMPTY,
                           held_below=HELD_BELOW, finger_joints=FINGER_JOINTS,
-                          finger_open=FINGER_OPEN, finger_closed=FINGER_CLOSED)
+                          finger_open=FINGER_OPEN, finger_closed=FINGER_CLOSED,
+                          tip_reach_m=TIP_REACH_M)
     hand = EndEffectorSpec(name=HAND, arm=ARM, ee_link=EE_LINK, T_flange_ee=T_FLANGE_EE,
                            T_ee_tcp=T_EE_TCP, gripper=gripper, closing_axis="x",
                            approach_axis="z")
