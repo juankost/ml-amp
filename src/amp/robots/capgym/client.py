@@ -303,9 +303,21 @@ def capgym_record(spec: dict, k: int, res: dict, *, policy_label: str, dt: float
         "score": float(res["score"]),
         "reason": "success" if res["success"] else "not yet",
         "end_reason": res.get("reason"),
+        "ended_by": ended_by(res),
         "truncated": bool(res.get("truncated", False)),
         **extra,
     }
+
+
+def ended_by(res: dict) -> str:
+    """What ended the episode: "success" (the benchmark's own check), "horizon" (its step budget
+    ran out), "agent" (the agent finished it), else the client's end reason."""
+    if res.get("truncated"):
+        return "horizon"
+    reason = res.get("reason")
+    if reason == "terminated" and res.get("success"):
+        return "success"
+    return "agent" if reason == "published" else str(reason)
 
 
 def features(adapter) -> tuple[str, ...]:
@@ -352,6 +364,11 @@ class CapgymWorker:
         self.restart = restart
         self.loaded: str | None = None
         self._provenance: dict | None = None
+
+    @property
+    def checks_boundary(self) -> bool:
+        """Whether units record the CaP-Gym boundary: official adapters over CaP-X code only."""
+        return self.adapter_name == "official" and getattr(self.adapter, "capx_boundary", True)
 
     def provenance(self) -> dict:
         """What the adapter simulates (its CaP-X / LIBERO-PRO commits), if it says; {} if not."""
@@ -433,7 +450,7 @@ class CapgymWorker:
                 fp = None
             if fp:
                 out["fingerprint"] = fp
-        if self.adapter_name == "official":
+        if self.checks_boundary:
 
             out["boundary_v"] = boundary.SCHEMA
             out["boundary"] = b = boundary.record()
@@ -478,7 +495,7 @@ class CapgymWorker:
 
     def close_boundary_window(self, task: str, k: int) -> None:
         """End the boundary window of a unit that has no row, so the next unit starts clean."""
-        if self.adapter_name != "official":
+        if not self.checks_boundary:
             return
         try:
             b = boundary.record()
@@ -520,17 +537,26 @@ class CapgymWorker:
         try:
             if hasattr(self.adapter, "attempt"):
                 self.adapter.attempt = official_attempt(job) or 1
+            if hasattr(self.adapter, "video_path"):
+                self.adapter.video_path = os.path.join(task_dir, f"video_{k}.mp4")
             self.adapter.reset(k)
+            told = getattr(self.adapter, "episode_instruction", None)
+            instruction = (told() if callable(told) else None) or spec["instruction"]
+            if instruction != spec["instruction"]:
+                spec = {**spec, "instruction": instruction}
             dt = float(self.adapter.control_dt())
             allowed = self.episode_steps(spec, dt)
             horizon = self.horizon(allowed)
             if horizon is not None:
                 self.write_horizon(task_dir, horizon)
-            res = run_episode(self.link, self.adapter, task=task, instruction=spec["instruction"],
+            res = run_episode(self.link, self.adapter, task=task, instruction=instruction,
                               episode=k, max_steps=allowed,
                               cameras=self.cameras, job_id=job.get("job_id"),
                               depth_stride=self.depth_stride,
                               jpeg_quality=self.jpeg_quality, log=self.log)
+            finish = getattr(self.adapter, "finish_video", None)
+            if callable(finish):
+                finish()
         except BaseException:
             R.discard_attempt(task_dir, k, moved)
             if (getattr(self.adapter, "loaded_config", None) is None
