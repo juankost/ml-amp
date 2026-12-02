@@ -2,7 +2,8 @@
 # For licensing see accompanying LICENSE file.
 # Copyright (C) 2026 Apple Inc. All Rights Reserved.
 #
-"""CaP-X simulator families: each one's task sets, adapter module, venv and GPU use."""
+"""CaP-X simulator families (and RoboCasa365, served the same way): each one's task sets, adapter
+module, venv and GPU use."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ class Family:
 
     disabled_env: str
     gpu: str
+    capx: bool = True
 
     @property
     def process_per_task(self) -> bool:
@@ -65,6 +67,9 @@ FAMILIES = (
     Family("behavior", ("capgym_b1k",), "amp.robots.capgym.official_behavior",
            "AMP_CAPX_BEHAVIOR_PYTHON",
            "AMP_CAPX_BEHAVIOR_DISABLED", "cuda"),
+
+    Family("robocasa", ("capgym_robocasa365",), "amp.robots.capgym.official_robocasa",
+           "AMP_CAPX_ROBOCASA_PYTHON", "AMP_CAPX_ROBOCASA_DISABLED", "egl", capx=False),
 )
 TASK_SETS = tuple(ts for f in FAMILIES for ts in f.task_sets)
 NAMES = tuple(f.name for f in FAMILIES)

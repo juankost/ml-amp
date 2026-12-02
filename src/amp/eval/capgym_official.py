@@ -49,7 +49,8 @@ EGL_AUTO_SLOTS = 3
 EGL_MAX_SLOTS = 6
 CUDA_MAX_SLOTS = 1
 PYTHON_FLAGS = {"libero": ("libero",), "robosuite": ("robosuite", "robosuite_two_arm",
-                                                     "robosuite_wipe"), "behavior": ("behavior",)}
+                                                     "robosuite_wipe"), "behavior": ("behavior",),
+                "robocasa": ("robocasa",)}
 
 
 def log(msg: str, prog: str = "amp eval capgym") -> None:
@@ -321,7 +322,7 @@ def family_pythons(a: argparse.Namespace) -> dict[str, str]:
 
 def check_pythons(backend, task_sets: Sequence[str]) -> list[str]:
     """What stops a task set's CaP-X client starting here: its venv, LIBERO config or toolchain."""
-    from amp.robots.capgym.backend import LIBERO_CONFIG_ENV
+    from amp.robots.capgym.backend import LIBERO_CONFIG_ENV, ROBOCASA_EMBODIED_AI_ENV
     from amp.robots.capgym.families import family, flag
     from amp.robots.capgym.sandbox import TOOLCHAIN_ENV
 
@@ -339,7 +340,8 @@ def check_pythons(backend, task_sets: Sequence[str]) -> list[str]:
         elif not (os.path.isfile(py) or shutil.which(py)):
             problems.append(f"{ts}: CaP-X {fam.name} interpreter {py} not found (set "
                             f"${fam.python_env} or {flag(fam)})")
-        need = {"libero": LIBERO_CONFIG_ENV, "behavior": TOOLCHAIN_ENV}.get(fam.name)
+        need = {"libero": LIBERO_CONFIG_ENV, "behavior": TOOLCHAIN_ENV,
+                "robocasa": ROBOCASA_EMBODIED_AI_ENV}.get(fam.name)
         if need and not os.environ.get(need):
             problems.append(f"{ts}: CaP-X {fam.name} needs ${need} (docs/capgym.md section 1)")
     return problems
@@ -382,6 +384,9 @@ def parser() -> argparse.ArgumentParser:
                     help="the CaP-X robosuite venv's python (default $AMP_CAPX_ROBOSUITE_PYTHON)")
     ap.add_argument("--behavior-python", default=None,
                     help="the CaP-X BEHAVIOR venv's python (default $AMP_CAPX_BEHAVIOR_PYTHON)")
+    ap.add_argument("--robocasa-python", default=None,
+                    help="the RoboCasa365 venv's python (default $AMP_CAPX_ROBOCASA_PYTHON); the "
+                         "Embodied-AI checkout that builds its envs is $AMP_ROBOCASA_EMBODIED_AI")
     ap.add_argument("--max-retries", type=int, default=None,
                     help="re-runs of a unit that ended infra_error (default 2)")
     return ap

@@ -25,6 +25,7 @@ from amp.robots.capgym.families import family
 from amp.robots.robolab.records import ingest_results, result_artifacts, result_row
 
 LIBERO_CONFIG_ENV = "LIBERO_CONFIG_PATH"
+ROBOCASA_EMBODIED_AI_ENV = "AMP_ROBOCASA_EMBODIED_AI"
 
 
 
