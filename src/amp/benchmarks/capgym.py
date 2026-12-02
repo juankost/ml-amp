@@ -2,7 +2,8 @@
 # For licensing see accompanying LICENSE file.
 # Copyright (C) 2026 Apple Inc. All Rights Reserved.
 #
-"""CaP-X ("capgym"): its official LIBERO, robosuite and BEHAVIOR protocols, from a schema-3 manifest."""
+"""CaP-X ("capgym"): its official LIBERO, robosuite and BEHAVIOR protocols, from a schema-3 manifest;
+and RoboCasa365 (robocasa 1.0.1), served by the same capgym machinery."""
 
 from __future__ import annotations
 
@@ -62,16 +63,24 @@ NO_ESTIMATE = 0.0
 BEHAVIOR_CONSTRUCTION = "constructs"
 BEHAVIOR_SCORING = "capx_lift"
 
+ROBOCASA_TASK_SET = "capgym_robocasa365"
+ROBOCASA_PREFIX = "robocasa365_"
+ROBOCASA_SETS = ("atomic_seen", "composite_seen", "composite_unseen")
+ROBOCASA_SPLITS = ("pretrain", "target")
+ROBOCASA_SOURCE = "robocasa.utils.dataset_registry TASK_SET_REGISTRY"
+ROBOCASA_INSTRUCTION_SOURCE = "ep_meta['lang'] of episode 0 at the task's env seed"
+
 EMBODIMENTS = {"capgym_libero": "capx_libero_panda",
                "capgym_robosuite_cube": "capx_robosuite_panda",
                "capgym_robosuite_nut": "capx_robosuite_panda_nut",
                "capgym_robosuite_wipe": "capx_robosuite_panda_wipe",
                "capgym_robosuite_two_arm_lift": "capx_robosuite_two_panda_lift",
                "capgym_robosuite_two_arm_handover": "capx_robosuite_two_panda_handover",
-               BEHAVIOR_TASK_SET: "capx_b1k_r1pro"}
+               BEHAVIOR_TASK_SET: "capx_b1k_r1pro",
+               ROBOCASA_TASK_SET: "robocasa365_panda_omron"}
 SUPPORTED_TASK_SETS = ("capgym_libero", "capgym_robosuite_cube", "capgym_robosuite_nut",
                        "capgym_robosuite_two_arm_lift", "capgym_robosuite_two_arm_handover",
-                       "capgym_robosuite_wipe", BEHAVIOR_TASK_SET)
+                       "capgym_robosuite_wipe", BEHAVIOR_TASK_SET, ROBOCASA_TASK_SET)
 
 
 @dataclass(frozen=True)
@@ -87,6 +96,7 @@ class Row:
     tasks: tuple[str, ...] = ()
     trials: tuple[tuple[str, int], ...] = ()
     trials_note: str = ""
+    robocasa: str = ""
 
 
 ROWS = (
@@ -96,6 +106,8 @@ ROWS = (
     Row("behavior-1k", BEHAVIOR_SOURCE, batch=False, behavior=True,
         tasks=tuple(BEHAVIOR_PAPER_TRIALS), trials=tuple(BEHAVIOR_PAPER_TRIALS.items()),
         trials_note=BEHAVIOR_PAPER_NOTE),
+    *(Row(f"robocasa365-{ts.replace('_', '-')}", ROBOCASA_SOURCE, batch=False, robocasa=ts)
+      for ts in ROBOCASA_SETS),
 )
 _ROWS = {r.name: r for r in ROWS}
 BENCHMARK = Benchmark(name="capgym", task_sets=SUPPORTED_TASK_SETS,
@@ -201,6 +213,28 @@ class BehaviorTask:
 
 
 @dataclass(frozen=True)
+class RobocasaTask:
+    """A RoboCasa365 task as Embodied-AI's RoboCasa365TaskEnv builds it; units are (task, episode)."""
+
+    name: str
+    task_set: str
+    robocasa_task: str
+    robocasa_task_set: str
+    index: int
+    split: str
+    env_seed: int
+    horizon: int
+    control_freq: int
+    trials: int
+    instruction: str
+    instruction_source: str
+
+    @property
+    def episode_length_s(self) -> float:
+        return self.horizon / self.control_freq
+
+
+@dataclass(frozen=True)
 class Manifest:
     path: str
     capx_commit: str
@@ -213,6 +247,8 @@ class Manifest:
     behavior: dict[str, BehaviorTask] = field(default_factory=dict)
     b1k_commit: str | None = None
     behavior_excluded: tuple[str, ...] = ()
+    robocasa: dict[str, RobocasaTask] = field(default_factory=dict)
+    robocasa_pins: dict = field(default_factory=dict)
 
     def entries(self) -> dict[str, Entry]:
         return {t.name: Entry(t.name, t, self.batch)
@@ -427,6 +463,58 @@ def _behavior(path, raw) -> tuple[dict[str, BehaviorTask], str | None, tuple[str
     return tasks, _sha(path, raw, "b1k_commit"), tuple(excluded)
 
 
+ROBOCASA_PINS = ("robocasa_commit", "robosuite_commit", "embodied_ai_commit")
+ROBOCASA_KEYS = frozenset(("task_set", "robocasa_task", "robocasa_task_set", "index", "env_seed",
+                           "horizon", "trials", "instruction", "instruction_source"))
+
+
+def _robocasa(path, raw) -> tuple[dict[str, RobocasaTask], dict]:
+    """The robocasa365 section: its pins, protocol and tasks, checked."""
+    if raw is None:
+        return {}, {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("tasks"), dict) or not raw["tasks"]:
+        _fail(path, "expected a robocasa365 object with a non-empty tasks object")
+    pins = {k: _sha(path, raw, k) for k in ROBOCASA_PINS}
+    split, freq = raw.get("split"), raw.get("control_freq")
+    if split not in ROBOCASA_SPLITS:
+        _fail(path, f"robocasa365: split {split!r} is not one of {ROBOCASA_SPLITS}")
+    if not _is_int(freq) or freq < 1:
+        _fail(path, f"robocasa365: control_freq must be a positive int, got {freq!r}")
+    for key in ("seed", "seed_shard"):
+        if not _is_int(raw.get(key)) or raw[key] < (0 if key == "seed" else 1):
+            _fail(path, f"robocasa365: {key} must be an int, got {raw.get(key)!r}")
+    tasks = {}
+    for name, d in raw["tasks"].items():
+        where = f"robocasa365 task {name}"
+        if not isinstance(d, dict) or set(d) != ROBOCASA_KEYS:
+            _fail(path, f"{where}: an object with exactly {sorted(ROBOCASA_KEYS)}")
+        if d["task_set"] != ROBOCASA_TASK_SET or d["robocasa_task_set"] not in ROBOCASA_SETS:
+            _fail(path, f"{where}: task_set {d['task_set']!r} / robocasa_task_set "
+                        f"{d['robocasa_task_set']!r} is not {ROBOCASA_TASK_SET} / one of "
+                        f"{ROBOCASA_SETS}")
+        if name != ROBOCASA_PREFIX + str(d["robocasa_task"]) or \
+                not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", str(d["robocasa_task"])):
+            _fail(path, f"{where}: named {ROBOCASA_PREFIX}<robocasa task>")
+        for key in ("index", "env_seed", "horizon", "trials"):
+            if not _is_int(d[key]) or d[key] < (0 if key in ("index", "env_seed") else 1):
+                _fail(path, f"{where}: {key} must be an int, got {d[key]!r}")
+        if d["env_seed"] != raw["seed"] + d["index"] % raw["seed_shard"]:
+            _fail(path, f"{where}: env_seed {d['env_seed']} is not seed + index % seed_shard")
+        if not isinstance(d["instruction"], str) or not d["instruction"].strip() \
+                or "\n" in d["instruction"]:
+            _fail(path, f"{where}: instruction must be one line of ep_meta lang")
+        if d["instruction_source"] != ROBOCASA_INSTRUCTION_SOURCE:
+            _fail(path, f"{where}: instruction_source is not {ROBOCASA_INSTRUCTION_SOURCE!r}")
+        tasks[name] = RobocasaTask(name=name, split=split, control_freq=freq,
+                                   **{k: d[k] for k in ROBOCASA_KEYS})
+    meta = {**pins, "split": split, "seed": raw["seed"], "seed_shard": raw["seed_shard"],
+            "control_freq": freq, "source": ROBOCASA_SOURCE}
+    for key in ("seed_note", "trials_note"):
+        if isinstance(raw.get(key), str):
+            meta[key] = raw[key]
+    return tasks, meta
+
+
 def parse(d, path: str = "<manifest>") -> Manifest:
     """A schema-3 manifest dict, validated."""
     if not isinstance(d, dict):
@@ -455,10 +543,11 @@ def parse(d, path: str = "<manifest>") -> Manifest:
                     f"{REGENERATE}")
     rs, provenance = _robosuite(path, d.get("robosuite"))
     bh, b1k, excluded = _behavior(path, d.get("behavior"))
+    rc, pins = _robocasa(path, d.get("robocasa365"))
     return Manifest(path=str(path), capx_commit=commit, libero_pro_commit=pro,
                     libero_pro_dataset=dataset, suites=suites, batch=batch,
                     robosuite=rs, robosuite_provenance=provenance, behavior=bh, b1k_commit=b1k,
-                    behavior_excluded=excluded)
+                    behavior_excluded=excluded, robocasa=rc, robocasa_pins=pins)
 
 
 @functools.lru_cache(maxsize=8)
@@ -548,9 +637,20 @@ def _behavior_entries(row: Row, m: Manifest) -> list[BehaviorTask]:
             for t in listed]
 
 
-def entries_of(name: str) -> list[Entry | RobosuiteTask | BehaviorTask]:
+def _robocasa_entries(row: Row, m: Manifest) -> list[RobocasaTask]:
+    listed = sorted((t for t in m.robocasa.values() if t.robocasa_task_set == row.robocasa),
+                    key=lambda t: t.index)
+    if not listed:
+        raise CorpusError(f"{row.name}: {m.path} has no robocasa365 {row.robocasa} tasks; "
+                          "regenerate it with tools/robocasa/make_manifest.py")
+    return listed
+
+
+def entries_of(name: str) -> list[Entry | RobosuiteTask | BehaviorTask | RobocasaTask]:
     """The corpus's unit-level tasks, in protocol order."""
     row, m = _row(name), load()
+    if row.robocasa:
+        return _robocasa_entries(row, m)
     if row.behavior:
         return _behavior_entries(row, m)
     if row.robosuite:
@@ -589,6 +689,11 @@ def _robosuite_spec(t: RobosuiteTask, task: str, episode: int) -> dict:
             "max_steps": t.max_steps, "control_freq": t.control_freq,
             "episode_length_s": t.episode_length_s, "instruction": t.instruction,
             "instruction_source": t.instruction_source}
+
+
+def robocasa_tasks(manifest: Manifest | None = None) -> dict[str, RobocasaTask]:
+    """Every RoboCasa365 task of the manifest (default: the loaded one), by name."""
+    return dict((manifest or load()).robocasa)
 
 
 def behavior_tasks(manifest: Manifest | None = None) -> dict[str, BehaviorTask]:
@@ -637,6 +742,8 @@ def task_set_of(name: str) -> str:
     slot's catalog check."""
     if name.startswith(BEHAVIOR_PREFIXES):
         return BEHAVIOR_TASK_SET
+    if name.startswith(ROBOCASA_PREFIX):
+        return ROBOCASA_TASK_SET
     return ROBOSUITE_TASK_SETS.get(name, TASK_SET)
 
 
@@ -767,6 +874,23 @@ def _behavior_meta(row: Row, m: Manifest, listed: list[BehaviorTask],
     return meta
 
 
+def _robocasa_meta(row: Row, m: Manifest, listed: list[RobocasaTask],
+                   trials: dict[str, int]) -> dict:
+    official = {t.name: t.trials for t in listed}
+    run = _one_or_map(trials)
+    whole = len(listed) == len(_robocasa_entries(row, m))
+    return {"name": row.name, "task_set": ROBOCASA_TASK_SET, "robocasa_task_set": row.robocasa,
+            "tasks": len(listed), "episodes_per_task": run if isinstance(run, int) else None,
+            "all_tasks": whole, "source": row.source, "trials": run,
+            "official_trials": _one_or_map(official),
+            "partial": not whole or trials != official, "first_trial": 0,
+            **m.robocasa_pins,
+            "configs": {t.name: {"robocasa_task": t.robocasa_task, "index": t.index,
+                                 "split": t.split, "env_seed": t.env_seed, "horizon": t.horizon,
+                                 "control_freq": t.control_freq, "trials": t.trials}
+                        for t in listed}}
+
+
 LIBERO_TRIALS_NOTE = ("trials are seeded LIBERO placements (np.random.seed(t)); CaP-X #23/#27 "
                       "inherited as published")
 
@@ -777,7 +901,9 @@ def corpus_meta(name: str, episodes: int | None = None, tasks: tuple[str, ...] |
     row, m = _row(name), load()
     listed = _select(name, tasks)
     trials = {k: len(v) for k, v in _episodes(listed, episodes, layouts).items()}
-    if row.behavior:
+    if row.robocasa:
+        meta = _robocasa_meta(row, m, listed, trials)
+    elif row.behavior:
         meta = _behavior_meta(row, m, listed, trials)
     elif row.robosuite:
         meta = _robosuite_meta(row, m, listed, trials)
