@@ -30,7 +30,7 @@ import numpy as np
 
 from amp.benchmarks import capgym
 from amp.robots.capgym import embodiment_robocasa as ER
-from amp.robots.capgym import robocasa_video
+from amp.robots.capgym import robocasa_success_notes, robocasa_video
 from amp.robots.capgym.adapter import CameraImage, Frame, Mesh, env_call
 from amp.robots.capgym.backend import ROBOCASA_EMBODIED_AI_ENV as EMBODIED_AI_ENV
 from amp.robots.capgym.official import _git_head
@@ -259,6 +259,7 @@ class RobocasaAdapter:
         self.last_action: dict | None = None
         self.video_path: str | None = None
         self._video = None
+        self._task_state: dict = {}
 
     def embodiment(self):
         return self.spec
@@ -362,13 +363,18 @@ class RobocasaAdapter:
         self.instruction = str(meta.get("lang", ""))
         if not self.instruction.strip():
             raise ValueError(f"{self.task} episode {episode}: ep_meta has no lang")
+        success_note = robocasa_success_notes.note(t.robocasa_task)
+        if success_note:
+            self.instruction = f"{self.instruction}\n\nSuccess criterion: {success_note}"
+        self._task_state = robocasa_success_notes.task_state(self.rs)
         self._fingerprint = info["scene_meta_sha"]
         self._ids = None
         self.last_action = None
         self._baseline = set(self._contacts(rest=True))
         self.unit = {"trial": episode, "seed": t.env_seed, "max_steps": self._horizon,
                      "source": f"robocasa365 {t.robocasa_task_set} {t.robocasa_task}",
-                     "instruction_source": "ep_meta['lang']", "reset_index": self._resets - 1,
+                     "instruction_source": "ep_meta['lang']" + (" + success note" if success_note else ""),
+                     "success_note": success_note, "reset_index": self._resets - 1,
                      "reset_schedule": schedule}
         self.scene = {"scene_meta_sha": info["scene_meta_sha"],
                       "reset_qpos_sha": info["reset_qpos_sha"],
@@ -389,7 +395,8 @@ class RobocasaAdapter:
             g = (self.last_action or {}).get("gripper")
             self._video.add(self._obs, f"step {self._steps}/{self._horizon}  gripper "
                             f"{'close' if g == GRIPPER_CLOSE_ACTION else 'open'}"
-                            f"  success {ok}")
+                            f"  success {ok}"
+                            + "".join(f"  {k} {v}" for k, v in self._task_state.items()))
         except Exception as exc:  # noqa: BLE001
             self.log(f"video {self.video_path}: recording stopped: {exc!r}")
             self.finish_video()
@@ -551,6 +558,10 @@ class RobocasaAdapter:
         self._obs = None
         obs, _, _, _ = env_call(self.rs.step, vec)
         self._obs = obs
+        state = robocasa_success_notes.task_state(self.rs)
+        if state != self._task_state:
+            self.log(f"task state at step {self._steps}: {self._task_state} -> {state}")
+            self._task_state = state
         if self._video is not None:
             self._record()
 
