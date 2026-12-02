@@ -1,0 +1,15 @@
+# DeepSeek V4.1 Flash on DeepSeek's own API, under AMP's registry key deepseek-v4.1-flash.
+# Prices: USD per 1M tokens at the off-peak rate (input = cache miss, cache_read = cache hit), as
+# supplied with the integration request on 2026-12-02 (not checked against DeepSeek's price page).
+# The key is read from $DEEPSEEK_API_KEY (tools/robocasa/run_one.sh sources the repo's .env).
+servers:
+  deepseek:
+    wire: openai-chat
+    base_url: https://api.deepseek.com/v1
+    api_key_env: DEEPSEEK_API_KEY
+    api_key_header: authorization
+models:
+  deepseek-v4.1-flash:
+    server: deepseek
+    served_model: deepseek-flash
+    price_per_mtok: {input: 0.15, output: 0.60, cache_read: 0.003}
