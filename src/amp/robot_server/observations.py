@@ -60,7 +60,7 @@ class Observations:
     def arm_q(self, q, arm: str | None = None):
         """The joints of one arm (None: the primary end effector's) in a full proprio q."""
         emb = self.embodiment
-        if len(emb.spec.arms) == 1:
+        if len(emb.spec.arms) == 1 and not emb.spec.joint_groups:
             return q
         return emb.split(q)[emb.ee().arm if arm is None else arm]
 

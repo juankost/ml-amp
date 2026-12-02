@@ -266,9 +266,10 @@ class PlanningService:
         return q7(value, name, self._srv.embodiment.dof)
 
     def scoped(self) -> bool:
-        """Whether requests plan for one end effector of several arms or hands."""
+        """Whether requests plan for one end effector of several arms or hands, or for an arm
+        whose full q also holds joint groups (a torso): its slice of q, the rest held."""
         spec = self._srv.embodiment.spec
-        return len(spec.arms) > 1 or len(spec.end_effectors) > 1
+        return len(spec.arms) > 1 or len(spec.end_effectors) > 1 or bool(spec.joint_groups)
 
     def primary(self) -> str:
         return self._srv.executor.layout.primary
