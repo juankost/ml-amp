@@ -94,6 +94,13 @@ def rows_of(run: Path, task_set: str, settings: str) -> list[dict]:
                 else None,
             }
         )
+        ana = run.parent / "analysis" / f"{task}.json"
+        if ana.is_file():
+            try:
+                a = json.loads(ana.read_text())
+                rows[-1]["category"], rows[-1]["headline"] = a.get("category"), a.get("headline")
+            except ValueError:
+                pass
         done.add((task, k))
     summary = run / "summary.json"
     if summary.exists():
@@ -126,8 +133,8 @@ def main() -> None:
         sets.setdefault(r["set"], []).append(r)
     md = [
         "| Set | Task | Success | Ended by | Steps / horizon | Turns | Wall (min) | Cost ($) "
-        "| Agent believed |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| Agent believed | Failure category |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     h = [
         "<!doctype html><meta charset=utf-8><title>RoboCasa365 AMP1 sweep</title><style>",
@@ -148,7 +155,7 @@ def main() -> None:
             f"<p><code>{html.escape(rs[0]['settings'])}</code></p><table><tr><th>Task</th>"
             "<th>Success</th><th>Ended by</th><th>Steps / horizon</th><th>Turns</th>"
             "<th>Wall (min)</th><th>Cost ($)</th><th>Agent believed</th><th>Step viewer</th>"
-            "<th>Story video</th></tr>"
+            "<th>Story video</th><th>Failure category</th><th>Failure analysis</th></tr>"
         )
         for r in rs:
             ok = fmt_success(r["success"])
@@ -164,12 +171,17 @@ def main() -> None:
                 f"<td>{r.get('turns') or ''}</td><td>{r.get('wall_min') or ''}</td>"
                 f"<td>{(r.get('cost') or 0):.3f}</td><td>{html.escape(r.get('belief') or '')}"
                 f"</td><td>{link(r.get('view'), 'steps')}</td>"
-                f"<td>{link(r.get('story'), 'video')}</td></tr>"
+                f"<td>{link(r.get('story'), 'video')}</td>"
+                f"<td>{html.escape(r.get('category') or '')}</td><td>"
+                + (link(r["view"] + "#analysis", html.escape(r["headline"]))
+                   if r.get("headline") and r.get("view") else "")
+                + "</td></tr>"
             )
             md.append(
                 f"| {s} | {r['task']} | {ok} | {r.get('ended_by') or ''} | {steps} | "
                 f"{r.get('turns') or ''} | {r.get('wall_min') or ''} | "
-                f"{(r.get('cost') or 0):.3f} | {r.get('belief') or ''} |"
+                f"{(r.get('cost') or 0):.3f} | {r.get('belief') or ''} | "
+                f"{r.get('category') or ''} |"
             )
         h.append("</table>")
     (root / "index.html").write_text("\n".join(h) + "\n")
