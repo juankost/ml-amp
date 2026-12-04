@@ -69,6 +69,7 @@ def rows_of(run: Path, task_set: str, settings: str) -> list[dict]:
         )
         horizon = (rr.get("horizon") or {}).get("steps_allowed")
         view, story = run / f"view_{task}_{k}.html", run / f"story_{task}_{k}.mp4"
+        report = run / f"report_{task}_{k}.html"
         rows.append(
             {
                 "set": task_set,
@@ -91,6 +92,9 @@ def rows_of(run: Path, task_set: str, settings: str) -> list[dict]:
                 else None,
                 "story": story.relative_to(run.parent).as_posix()
                 if story.exists()
+                else None,
+                "report": report.relative_to(run.parent).as_posix()
+                if report.exists()
                 else None,
             }
         )
@@ -173,8 +177,8 @@ def main() -> None:
                 f"</td><td>{link(r.get('view'), 'steps')}</td>"
                 f"<td>{link(r.get('story'), 'video')}</td>"
                 f"<td>{html.escape(r.get('category') or '')}</td><td>"
-                + (link(r["view"] + "#analysis", html.escape(r["headline"]))
-                   if r.get("headline") and r.get("view") else "")
+                + (link(r["report"], html.escape(r["headline"]))
+                   if r.get("headline") and r.get("report") else "")
                 + "</td></tr>"
             )
             md.append(

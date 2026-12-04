@@ -9,8 +9,11 @@ the images it was shown, with the env step and the steps left after each call.
 
     uv run --frozen python tools/robocasa/episode_view.py <run folder> [...]
 
-Writes <run>/view_<Task>_<k>.html (images under <run>/view_assets/) and prints the paths. Read
-from the episode's trace (amp.trace); nothing in the run folder is changed."""
+Writes <run>/view_<Task>_<k>.html (images under <run>/view_assets/) and prints the paths. When a
+failure analysis exists (analysis/<Task>.json in the run folder or its parent), also writes
+<run>/report_<Task>_<k>.html: the story video (story_<Task>_<k>.mp4, else the motion video) beside
+the analysis, with its turn references linking into the step viewer. Read from the episode's trace
+(amp.trace); nothing in the run folder is changed."""
 
 from __future__ import annotations
 
@@ -117,16 +120,17 @@ def blocks_html(content, assets: Assets) -> str:
     return "".join(out)
 
 
-def turn_links(text) -> str:
-    """Escape text and turn 'turn 12' / 'turns 3-7' mentions into links to the turn blocks."""
+def turn_links(text, view: str = "") -> str:
+    """Escape text and turn 'turn 12' / 'turns 3-7' mentions into links to the turn blocks of the
+    step viewer <view> (this page when empty)."""
     import re
 
     def sub(m):
-        return f'<a href="#turn-{m.group(2)}">{m.group(0)}</a>'
+        return f'<a href="{esc(view)}#turn-{m.group(2)}">{m.group(0)}</a>'
     return re.sub(r"\b([Tt]urns?\s+)(\d+)", sub, esc(text))
 
 
-def analysis_html(path: Path) -> str:
+def analysis_html(path: Path, view: str = "") -> str:
     """The failure analysis written by the analysis agents (analysis/<Task>.json), if any."""
     if not path.is_file():
         return ""
@@ -138,12 +142,12 @@ def analysis_html(path: Path) -> str:
         f'<span class="cat sec">{esc(c)}</span>' for c in a.get("secondary_categories") or [])
     h = [f"<div class=analysis id=analysis><h2>Failure analysis</h2><p><b>{esc(a.get('headline'))}</b></p>",
          f"<p>{cats} <span class=meta>confidence {esc(a.get('confidence'))}</span></p>",
-         f"<h3>What went wrong</h3><p>{turn_links(a.get('what_went_wrong'))}</p>",
-         f"<h3>Root cause</h3><p>{turn_links(a.get('root_cause'))}</p>"]
+         f"<h3>What went wrong</h3><p>{turn_links(a.get('what_went_wrong'), view)}</p>",
+         f"<h3>Root cause</h3><p>{turn_links(a.get('root_cause'), view)}</p>"]
     if a.get("fixes"):
         h.append("<h3>How to address it</h3><table><tr><th>Layer</th><th>Proposal</th>"
                  "<th>Expected impact</th><th>Effort</th></tr>")
-        h += [f"<tr><td>{esc(f.get('layer'))}</td><td>{turn_links(f.get('proposal'))}</td>"
+        h += [f"<tr><td>{esc(f.get('layer'))}</td><td>{turn_links(f.get('proposal'), view)}</td>"
               f"<td>{esc(f.get('expected_impact'))}</td><td>{esc(f.get('effort'))}</td></tr>"
               for f in a["fixes"]]
         h.append("</table>")
@@ -151,15 +155,15 @@ def analysis_html(path: Path) -> str:
     if a.get("timeline"):
         h.append("<details><summary>Timeline</summary><table><tr><th>Turns</th><th>Env steps</th>"
                  "<th>What</th></tr>")
-        h += [f"<tr><td>{turn_links('turns ' + str(r.get('turns')))}</td>"
-              f"<td>{esc(r.get('env_steps'))}</td><td>{turn_links(r.get('what'))}</td></tr>"
+        h += [f"<tr><td>{turn_links('turns ' + str(r.get('turns')), view)}</td>"
+              f"<td>{esc(r.get('env_steps'))}</td><td>{turn_links(r.get('what'), view)}</td></tr>"
               for r in a["timeline"]]
         h.append("</table></details>")
     if a.get("evidence"):
         h.append("<details><summary>Evidence</summary><table><tr><th>Turn</th><th>Source</th>"
                  "<th>Detail</th></tr>")
-        h += [f'<tr><td><a href="#turn-{esc(r.get("turn"))}">{esc(r.get("turn"))}</a></td>'
-              f"<td>{esc(r.get('source'))}</td><td>{turn_links(r.get('detail'))}</td></tr>"
+        h += [f'<tr><td><a href="{esc(view)}#turn-{esc(r.get("turn"))}">{esc(r.get("turn"))}</a></td>'
+              f"<td>{esc(r.get('source'))}</td><td>{turn_links(r.get('detail'), view)}</td></tr>"
               for r in a["evidence"]]
         h.append("</table></details>")
     h.append(f"<p class=meta>source: {esc(path)}</p></div>")
@@ -211,11 +215,17 @@ def render(ep: Path, run: Path) -> Path:
     h += [f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows]
     h.append("</table>")
     short = task.removeprefix("robocasa365_")
-    for cand in (run / "analysis" / f"{short}.json", run.parent / "analysis" / f"{short}.json"):
-        if cand.is_file():
-            h.append(analysis_html(cand))
-            break
     vid = video_of(ep, task, k)
+    ana = next((c for c in (run / "analysis" / f"{short}.json",
+                            run.parent / "analysis" / f"{short}.json") if c.is_file()), None)
+    if ana is not None:
+        page = report_page(run, short, k, ana, out.name, vid)
+        try:
+            headline = json.loads(ana.read_text()).get("headline")
+        except ValueError:
+            headline = ""
+        h.append(f'<div class=analysis><b>Failure analysis:</b> {esc(headline)} '
+                 f'<a href="{esc(page.name)}">open video + report</a></div>')
     if vid is not None:
         rel = esc(os.path.relpath(vid, run))
         h.append(f'<h2>Video (executed motion only, 20 fps)</h2><video controls src="{rel}"></video>'
@@ -286,6 +296,33 @@ def render(ep: Path, run: Path) -> Path:
         h.append(f"<h2>Report</h2>{pre(json.dumps(rep.data.get('report'), indent=1, ensure_ascii=False))}")
     h.append(JS)
     out.write_text("".join(h) + "\n")
+    return out
+
+
+REPORT_CSS = """
+body{max-width:none} .cols{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:18px}
+.cols>.left{position:sticky;top:8px;align-self:start} .cols .analysis{margin-top:0}
+@media (max-width:1100px){.cols{grid-template-columns:1fr} .cols>.left{position:static}}
+"""
+
+
+def report_page(run: Path, short: str, k: int, ana: Path, view: str, vid: Path | None) -> Path:
+    """report_<Task>_<k>.html: the video beside the failure analysis, turn links into <view>."""
+    story = run / f"story_{short}_{k}.mp4"
+    src = story if story.is_file() else vid
+    links = [f'<a href="{esc(view)}">step-by-step viewer</a>']
+    if vid is not None:
+        links.append(f'<a href="{esc(os.path.relpath(vid, run))}">motion-only video</a>')
+    video = (f'<video controls src="{esc(os.path.relpath(src, run))}"></video>' if src is not None
+             else "<p class=meta>no video</p>")
+    cap = ("story video: turn cards (thinking, code, images shown) between the executed motions"
+           if src == story else "executed motion only, 20 fps")
+    out = run / f"report_{short}_{k}.html"
+    out.write_text(
+        f"<!doctype html><meta charset=utf-8><title>{esc(short)} ep {k}: failure analysis</title>"
+        f"<style>{CSS}{REPORT_CSS}</style><h1>{esc(short)} &middot; episode {k}</h1>"
+        f"<p class=meta>{' &middot; '.join(links)}</p><div class=cols><div class=left>{video}"
+        f"<div class=meta>{cap}</div></div><div>{analysis_html(ana, view)}</div></div>\n")
     return out
 
 
